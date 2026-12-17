@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,11 @@ def command(arguments):
         raise AssertionError(
             f"Command failed ({result.returncode}): {arguments!r}\n"
             f"{result.stderr.decode(errors='replace')}"
+        )
+    if platform.machine() == "riscv64":
+        return b"".join(
+            line for line in result.stdout.splitlines(keepends=True)
+            if not line.startswith(app.RISCV64_OMX_STDOUT)
         )
     return result.stdout
 

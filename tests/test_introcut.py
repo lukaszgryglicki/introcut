@@ -399,6 +399,20 @@ class FileTests(unittest.TestCase):
         with self.assertRaises(app.IntrocutError):
             app.collect_inputs([str(self.source), str(self.source)], None, False)
 
+    def test_riscv64_ffprobe_json_ignores_vc8000d_debug_lines(self):
+        raw = (
+            b'{\n[DBGT][debug_vc8kdec_trace] disabled\n    "streams": []\n'
+            b"Multi-core usage statistics:\n\tCore[ 0] used      0 times ( 0%)\n\n\n}\n"
+        )
+        with patch.object(app, "run_tool", return_value=raw), patch.object(
+            app.platform, "machine", return_value="riscv64"
+        ):
+            self.assertEqual(app.probe_json([], self.source), {"streams": []})
+        with patch.object(app, "run_tool", return_value=raw), patch.object(
+            app.platform, "machine", return_value="x86_64"
+        ), self.assertRaisesRegex(app.IntrocutError, "Invalid ffprobe JSON"):
+            app.probe_json([], self.source)
+
     def test_video_without_audio_still_analyzes(self):
         metadata = {"streams": [{"index": 0, "codec_type": "video", "start_time": "0"}]}
         with patch.object(app, "probe_json", return_value=metadata), patch.object(
@@ -408,6 +422,20 @@ class FileTests(unittest.TestCase):
         self.assertEqual(len(result.frames), 8)
         self.assertEqual(result.audio, ())
         self.assertEqual(tool.call_count, 1)
+
+    def test_riscv64_decodes_omx_codecs_in_software(self):
+        metadata = {"streams": [
+            {"index": 1, "codec_type": "video", "codec_name": "hevc", "start_time": "0"},
+        ]}
+        for machine, decoder in (("riscv64", ["-c:1", "hevc"]), ("x86_64", [])):
+            with patch.object(app, "probe_json", return_value=metadata), patch.object(
+                app, "run_tool", return_value=texture().rgb * 8
+            ) as tool, patch.object(app.platform, "machine", return_value=machine):
+                app.analyze(self.source, 1, 8)
+            command = tool.call_args.args[0]
+            at = command.index("-i")
+            self.assertEqual(command[at - len(decoder):at], decoder)
+            self.assertEqual("hevc" in command, bool(decoder))
 
     def test_full_video_analysis_uses_eof_without_requiring_duration_metadata(self):
         metadata = {"streams": [

@@ -15,6 +15,7 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import sqlite3
@@ -37,6 +38,8 @@ PLANNING_BOUNDS = {
     "min_intro": (0, 3600),
     "keyframe_lookahead": (0, 3600),
 }
+RISCV64_OMX_CODECS = frozenset({"h263", "h264", "hevc", "mpeg4", "vc1", "vp8", "vp9"})
+RISCV64_OMX_STDOUT = (b"[DBGT]", b"Multi-core usage statistics:", b"\tCore[")
 PLANNING_OPTIONS = (*PLANNING_BOUNDS, "scan_seconds", "keyframe")
 
 
@@ -160,6 +163,13 @@ def run_tool(command: Sequence[str]) -> bytes:
 
 def probe_json(arguments: Sequence[str], path: Path) -> dict:
     raw = run_tool(["ffprobe", "-v", "error", *arguments, "-of", "json", str(path)])
+    if platform.machine() == "riscv64":
+        # The VC8000D OpenMAX decoder of TH1520 (RevyOS) that ffprobe opens prints
+        # "[DBGT]..." and "Multi-core usage statistics:" lines to stdout, inside the JSON.
+        raw = b"".join(
+            line for line in raw.splitlines(keepends=True)
+            if not line.startswith(RISCV64_OMX_STDOUT)
+        )
     try:
         result = json.loads(raw)
     except (ValueError, UnicodeDecodeError) as exc:
@@ -214,7 +224,7 @@ def analyze(path: Path, scan_seconds: float, sample_rate: float) -> Movie:
         [
             "-show_streams", "-show_chapters",
             "-show_entries",
-            "stream=index,codec_type,codec_tag_string,start_time:"
+            "stream=index,codec_type,codec_name,codec_tag_string,start_time:"
             "stream_disposition=attached_pic:chapter=start_time,end_time:chapter_tags",
         ],
         path,
@@ -251,11 +261,15 @@ def analyze(path: Path, scan_seconds: float, sample_rate: float) -> Movie:
     )
     input_limit = ["-t", f"{scan_seconds:.9f}"] if scan_seconds else []
     frame_limit = ["-frames:v", str(math.ceil(scan_seconds * sample_rate))] if scan_seconds else []
+    decoder = []
+    if platform.machine() == "riscv64" and video.get("codec_name") in RISCV64_OMX_CODECS:
+        # Software decoder: the TH1520 OpenMAX one appends debug text to the rawvideo stdout.
+        decoder = [f"-c:{index}", video["codec_name"]]
     raw = run_tool(
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
             "-threads", "1", "-filter_threads", "1",
-            *input_limit, "-i", str(path),
+            *input_limit, *decoder, "-i", str(path),
             "-map", f"0:{index}", "-an", "-sn", "-dn", "-vf", filters,
             *frame_limit,
             "-threads:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
