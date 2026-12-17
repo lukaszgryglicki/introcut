@@ -206,9 +206,14 @@ class MediaTests(unittest.TestCase):
                     plan["cut_seconds"], places=5,
                 )
         self.assertAlmostEqual(offsets[0], offsets[1], delta=0.003)
+        decoder = []
+        codec = after["streams"][0].get("codec_name")
+        if platform.machine() == "riscv64" and codec in app.RISCV64_OMX_CODECS:
+            # The TH1520 OpenMAX decoder hangs on these tiny test videos.
+            decoder = ["-c:0", codec]
         command([
             "ffmpeg", "-v", "error", "-nostdin", "-threads", "1",
-            "-i", str(output), "-f", "null", "-",
+            *decoder, "-i", str(output), "-f", "null", "-",
         ])
         self.assertEqual(
             after.get("format", {}).get("tags", {}).get("title"),
